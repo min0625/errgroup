@@ -14,14 +14,20 @@ lint:
 test:
 	go test -race -failfast ./...
 
-.PHONY: check-tidy
-check-tidy:
-	go mod tidy -diff
-
 .PHONY: cover
 cover:
 	go test -race -covermode=atomic -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out
 
+.PHONY: cover-html
+cover-html: cover
+	go tool cover -html=coverage.out -o coverage.html
+
+.PHONY: check-tidy
+check-tidy:
+	go mod tidy -diff
+
+# NEW_FROM_REV given on the command line reaches the `make lint` hook through MAKEFLAGS.
 .PHONY: check
-check: check-tidy lint test
+check:
+	prek run --all-files --show-diff-on-failure
