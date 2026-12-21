@@ -13,8 +13,9 @@ import (
 // the same overall task.
 //
 // A zero Group is valid, has no limit on the number of active goroutines,
-// and uses context.Background() as its base context. To use a custom context
-// that is canceled on error, create a Group with New instead.
+// and derives its Context from context.Background(). As with New, that Context
+// is canceled on the first error. To derive it from another context, create the
+// Group with New instead.
 //
 // Unhandled panics from goroutines started by Go or TryGo are caught and
 // re-panicked in the Wait call, wrapped as PanicError or PanicValue.
@@ -57,8 +58,8 @@ func (g *Group) SetLimit(n int) {
 // without the number of active goroutines in the group exceeding the configured
 // limit.
 //
-// The first call to return a non-nil error cancels the group's context, if the
-// group was created by calling New. The error will be returned by Wait.
+// The first call to return a non-nil error cancels the group's context. The
+// error will be returned by Wait.
 //
 // If f panics, the panic is caught and re-panicked in Wait, wrapped as a
 // PanicError or PanicValue.
@@ -88,6 +89,14 @@ func (g *Group) TryGo(f func(context.Context) error) bool {
 
 // Wait blocks until all function calls from the Go method have returned, then
 // returns the first non-nil error (if any) from them.
+//
+// If any goroutine panicked, Wait re-panics, after all goroutines have
+// returned, with the recovered value wrapped as a PanicError or PanicValue.
+//
+// A panic is only reported by Wait: if Wait is never called, it is lost. If a
+// goroutine waits for one that panicked (on a channel, lock or WaitGroup) and
+// does not stop when the context is canceled, Wait blocks forever and the
+// panic is never reported.
 func (g *Group) Wait() error {
 	g.tryInit(context.Background())
 

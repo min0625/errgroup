@@ -75,46 +75,27 @@ func (g *Group) TryGo(f func() error) bool {
 // Wait blocks until all function calls from the Go method have returned, then
 // returns the first non-nil error (if any) from them.
 //
-// If any goroutine panicked, Wait re-panics with the recovered value wrapped
-// as a PanicError (if the panic value implements error) or PanicValue.
-// If multiple goroutines panic, only the first panic is re-panicked; the rest
-// are silently discarded.
+// If any goroutine panicked, Wait re-panics, after all goroutines have
+// returned, with the recovered value wrapped as a PanicError (if the panic
+// value implements error) or PanicValue. If multiple goroutines panic, only
+// the first panic is re-panicked; the rest are silently discarded.
 //
-// Implementation note: Wait runs g.eg.Wait() in a separate goroutine so that
-// a panic inside eg.Wait itself (e.g. from the underlying errgroup) can also be
-// caught and forwarded through the same panicValue channel.  The inner goroutine
-// writes to a buffered channel of size 1, so it always completes and is never
-// leaked, even when Wait returns early via a panic branch.
+// A panic is only reported by Wait: if Wait is never called, it is lost. If a
+// goroutine waits for one that panicked (on a channel, lock or WaitGroup) and
+// does not stop when the context is canceled, Wait blocks forever and the
+// panic is never reported.
 func (g *Group) Wait() error {
 	g.init()
 
-	waitError := make(chan error, 1)
+	err := g.eg.Wait()
 
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				g.throw(exception(r))
-			}
-		}()
-
-		waitError <- g.eg.Wait()
-	}()
-
+	// Non-blocking is enough: do sends the panic before its goroutine is marked
+	// done, so it is already buffered once eg.Wait returns.
 	select {
-	case panicValue := <-g.panicValue:
-		// A goroutine panicked before eg.Wait returned.  The inner goroutine
-		// will eventually write to waitError (buffered) and exit on its own.
-		panic(panicValue)
-	case err := <-waitError:
-		// eg.Wait returned normally; do a non-blocking check in case a panic
-		// was also sent (e.g. the goroutine panicked and the sentinel error
-		// arrived first).
-		select {
-		case panicValue := <-g.panicValue:
-			panic(panicValue)
-		default:
-			return err
-		}
+	case p := <-g.panicValue:
+		panic(p)
+	default:
+		return err
 	}
 }
 
