@@ -13,7 +13,7 @@ A context-aware variant of [`github.com/min0625/errgroup`](../../README.md) that
 | Goroutine signature | `func() error` | `func(context.Context) error` |
 | Context access | capture via closure | passed as argument |
 | Constructor | `WithContext(ctx)` returns `(*Group, context.Context)` | `New(ctx)` returns `*Group` |
-| Zero value | valid, no context cancellation | valid, uses `context.Background()` |
+| Zero value | valid, no context cancellation | valid, context derived from `context.Background()`, still canceled on error |
 
 ## Installation
 
@@ -76,10 +76,12 @@ Panics in goroutines started by `Go` or `TryGo` are caught and re-panicked insid
 - `PanicError` — when the panicked value implements `error`
 - `PanicValue` — for all other values
 
-Both types expose a `Stack` field containing the stack trace captured at the point of the panic.
+Both types expose a `Stack` field containing the stack trace captured at the point of the panic. Their text (`PanicError.Error()`, `PanicValue.String()`) includes this stack, so it spans many lines and contains internal file paths and function names: do not send it to clients. Use `Recovered` for a one-line message.
 
 If multiple goroutines panic concurrently, only the first panic is propagated; the rest are silently discarded.
 
+`Wait` re-panics only after every goroutine in the group has returned. The context passed to each function is canceled as soon as a goroutine panics; functions should watch `ctx.Done()`, otherwise `Wait`, and the panic, is delayed until they finish. If a function waits for the one that panicked (on a channel, lock or `sync.WaitGroup`) and does not watch `ctx.Done()`, `Wait` blocks forever and the panic never appears. If `Wait` is never called or never reached, the panic is lost. See [Relation to the Go proposal](../../README.md#relation-to-the-go-proposal) for the trade-offs.
+
 ## Zero value caveat
 
-A zero-value `Group` (not created with `New`) is valid and automatically initialises itself on the first call to `Go`, `TryGo`, `SetLimit`, or `Wait`. However, the base context will be fixed to `context.Background()`. To use a custom cancellable context, always create the group with `New(ctx)`.
+A zero-value `Group` (not created with `New`) is valid and automatically initialises itself on the first call to `Go`, `TryGo`, `SetLimit`, or `Wait`. However, its context is derived from `context.Background()`; it is still canceled on the first error. To derive it from your own context (for example, a request context), create the group with `New(ctx)`.

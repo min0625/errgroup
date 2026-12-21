@@ -9,6 +9,10 @@ import (
 
 // A PanicError wraps an error recovered from an unhandled panic
 // when calling a function passed to Go or TryGo.
+//
+// Its Error method includes the stack trace, so the text spans many lines and
+// contains internal file paths and function names: do not send it to clients.
+// Use Recovered for a one-line message.
 type PanicError struct {
 	// Recovered is the error value that was passed to panic.
 	Recovered error
@@ -16,9 +20,15 @@ type PanicError struct {
 	Stack []byte
 }
 
+var _ error = PanicError{}
+
 func (p PanicError) Error() string {
-	// A Go Error method conventionally does not include a stack dump, so omit it
-	// here. (Callers who care can extract it from the Stack field.)
+	// Include the stack: when Wait re-panics, the crash log otherwise points
+	// only at Wait, not at the goroutine that panicked.
+	if len(p.Stack) > 0 {
+		return fmt.Sprintf("recovered from errgroup.Group: %v\n%s", p.Recovered, p.Stack)
+	}
+
 	return fmt.Sprintf("recovered from errgroup.Group: %v", p.Recovered)
 }
 
@@ -27,6 +37,10 @@ func (p PanicError) Unwrap() error { return p.Recovered }
 // A PanicValue wraps a value that does not implement the error interface,
 // recovered from an unhandled panic when calling a function passed to Go or
 // TryGo.
+//
+// Its String method includes the stack trace, so the text spans many lines and
+// contains internal file paths and function names: do not send it to clients.
+// Use Recovered for a one-line message.
 type PanicValue struct {
 	// Recovered is the value that was passed to panic.
 	Recovered any

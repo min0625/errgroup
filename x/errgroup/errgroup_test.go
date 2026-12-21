@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +69,34 @@ func Test_WithContext(t *testing.T) {
 	})
 
 	require.ErrorIs(t, g.Wait(), myErr)
+	assert.True(t, jobIsCanceled)
+}
+
+func Test_WithContext_Panic(t *testing.T) {
+	t.Parallel()
+
+	var jobIsCanceled bool
+
+	g := errgroup.New(context.Background())
+
+	g.Go(func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			jobIsCanceled = true
+		case <-time.After(3 * time.Second):
+			assert.Fail(t, "context should be canceled when a goroutine panics")
+		}
+
+		return nil
+	})
+
+	g.Go(func(_ context.Context) error {
+		panic("oops")
+	})
+
+	assert.Panics(t, func() {
+		_ = g.Wait()
+	})
 	assert.True(t, jobIsCanceled)
 }
 
@@ -209,6 +238,12 @@ func Test_Group_PanicError(t *testing.T) {
 		assert.Condition(t, func() (success bool) {
 			return len(pe.Stack) > 0
 		})
+		assert.Contains(
+			t,
+			pe.Error(),
+			"Test_Group_PanicError.func",
+			"Error must include the stack of the panicking goroutine",
+		)
 
 		t.Log(pe.Error())
 		t.Log(pe.Recovered)
@@ -363,4 +398,34 @@ func Test_Group_TryGo_Panic(t *testing.T) {
 	}()
 
 	_ = g.Wait()
+}
+
+func Test_Group_Panic_WaitsForAll(t *testing.T) {
+	t.Parallel()
+
+	var (
+		g        errgroup.Group
+		finished atomic.Bool
+	)
+
+	started := make(chan struct{})
+
+	g.Go(func(_ context.Context) error {
+		close(started)
+		time.Sleep(50 * time.Millisecond)
+		finished.Store(true)
+
+		return nil
+	})
+
+	<-started
+
+	g.Go(func(_ context.Context) error {
+		panic("oops")
+	})
+
+	assert.Panics(t, func() {
+		_ = g.Wait()
+	})
+	assert.True(t, finished.Load(), "Wait must not return while goroutines are running")
 }
