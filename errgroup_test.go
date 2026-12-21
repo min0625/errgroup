@@ -139,7 +139,8 @@ func Test_Group_PanicValue(t *testing.T) {
 		p := recover()
 		require.NotNil(t, p)
 
-		pv := p.(errgroup.PanicValue)
+		pv, ok := p.(errgroup.PanicValue)
+		require.Truef(t, ok, "expected errgroup.PanicValue, got %T", p)
 
 		assert.Equal(t, "oops", pv.Recovered)
 		assert.Condition(t, func() (success bool) {
@@ -173,7 +174,8 @@ func Test_Group_PanicError(t *testing.T) {
 		p := recover()
 		require.NotNil(t, p)
 
-		pe := p.(errgroup.PanicError)
+		pe, ok := p.(errgroup.PanicError)
+		require.Truef(t, ok, "expected errgroup.PanicError, got %T", p)
 
 		assert.Equal(t, panicValue, pe.Recovered)
 		assert.Condition(t, func() (success bool) {
@@ -375,7 +377,8 @@ func Test_Group_TryGo_Panic(t *testing.T) {
 		p := recover()
 		require.NotNil(t, p)
 
-		pv := p.(errgroup.PanicValue)
+		pv, ok := p.(errgroup.PanicValue)
+		require.Truef(t, ok, "expected errgroup.PanicValue, got %T", p)
 
 		assert.Equal(t, "oops from TryGo", pv.Recovered)
 		assert.Condition(t, func() (success bool) {
