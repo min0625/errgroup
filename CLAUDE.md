@@ -99,7 +99,7 @@ Before opening or updating a PR, run `make check NEW_FROM_REV=origin/main`, the 
 
 - All new behaviour must have corresponding tests.
 - Tests must be parallel where possible (`t.Parallel()`).
-- Use [`github.com/stretchr/testify`](https://pkg.go.dev/github.com/stretchr/testify) (`assert`, `require`) — consistent with the existing test suite.
+- Use the standard `testing` package only; do not add an assertion library. `waitPanic` in each `errgroup_test.go` checks the type `Wait` re-panics with.
 - Run tests with the race detector: `make test` (uses `-race` flag).
 - Place tests in the external `_test` package, e.g. `package errgroup_test`. A white-box test that needs unexported code goes in `*_internal_test.go` in `package errgroup`.
 
@@ -123,7 +123,7 @@ Changes to the root package (`errgroup.go`, `panic.go`) that affect the public A
 
 ### Dependencies
 
-- Keep dependencies minimal. The only non-test runtime dependency is `golang.org/x/sync`.
+- Keep dependencies minimal. The only dependency, tests included, is `golang.org/x/sync`.
 - Run `go mod tidy` after adding or removing imports.
 
 ### Linting
