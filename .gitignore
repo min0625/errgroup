@@ -26,7 +26,6 @@ go.work.sum
 
 # Local configuration files
 *.local.*
-*.local/
 *.local
 
 # coverage output
