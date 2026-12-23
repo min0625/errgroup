@@ -1,17 +1,39 @@
 package errgroup_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/min0625/errgroup"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
+
+// waitPanic calls g.Wait and returns the value it panics with. The test fails
+// if Wait returns or panics with a value that is not a T.
+func waitPanic[T any](t *testing.T, g *errgroup.Group) (v T) {
+	t.Helper()
+
+	defer func() {
+		t.Helper()
+
+		p := recover()
+
+		var ok bool
+		if v, ok = p.(T); !ok {
+			t.Fatalf("Wait panic value = %T (%v), want %v", p, p, reflect.TypeFor[T]())
+		}
+	}()
+
+	_ = g.Wait()
+
+	return v
+}
 
 func Test_Group(t *testing.T) {
 	t.Parallel()
@@ -39,9 +61,13 @@ func Test_Group(t *testing.T) {
 		return nil
 	})
 
-	require.NoError(t, g.Wait())
-	assert.True(t, jobXIsDone)
-	assert.True(t, jobYIsDone)
+	if err := g.Wait(); err != nil {
+		t.Fatalf("Wait() = %v, want nil", err)
+	}
+
+	if !jobXIsDone || !jobYIsDone {
+		t.Errorf("jobs done = %t, %t, want both true", jobXIsDone, jobYIsDone)
+	}
 }
 
 func Test_WithContext(t *testing.T) {
@@ -62,14 +88,19 @@ func Test_WithContext(t *testing.T) {
 		case <-ctx.Done():
 			jobIsCanceled = true
 		case <-time.After(3 * time.Second):
-			assert.Fail(t, "context should be canceled")
+			t.Error("context should be canceled")
 		}
 
 		return nil
 	})
 
-	require.ErrorIs(t, g.Wait(), myErr)
-	assert.True(t, jobIsCanceled)
+	if err := g.Wait(); !errors.Is(err, myErr) {
+		t.Fatalf("Wait() = %v, want %v", err, myErr)
+	}
+
+	if !jobIsCanceled {
+		t.Error("job was not canceled")
+	}
 }
 
 func Test_WithContext_Panic(t *testing.T) {
@@ -84,7 +115,7 @@ func Test_WithContext_Panic(t *testing.T) {
 		case <-ctx.Done():
 			jobIsCanceled = true
 		case <-time.After(3 * time.Second):
-			assert.Fail(t, "context should be canceled when a goroutine panics")
+			t.Error("context should be canceled when a goroutine panics")
 		}
 
 		return nil
@@ -94,10 +125,11 @@ func Test_WithContext_Panic(t *testing.T) {
 		panic("oops")
 	})
 
-	assert.Panics(t, func() {
-		_ = g.Wait()
-	})
-	assert.True(t, jobIsCanceled)
+	waitPanic[errgroup.PanicValue](t, g)
+
+	if !jobIsCanceled {
+		t.Error("job was not canceled")
+	}
 }
 
 func Test_Group_Error(t *testing.T) {
@@ -128,9 +160,13 @@ func Test_Group_Error(t *testing.T) {
 		return myErr
 	})
 
-	require.ErrorIs(t, g.Wait(), myErr)
-	assert.True(t, jobXIsDone)
-	assert.True(t, jobYIsDone)
+	if err := g.Wait(); !errors.Is(err, myErr) {
+		t.Fatalf("Wait() = %v, want %v", err, myErr)
+	}
+
+	if !jobXIsDone || !jobYIsDone {
+		t.Errorf("jobs done = %t, %t, want both true", jobXIsDone, jobYIsDone)
+	}
 }
 
 func Test_Group_Panic(t *testing.T) {
@@ -146,9 +182,7 @@ func Test_Group_Panic(t *testing.T) {
 		panic("oops")
 	})
 
-	assert.Panics(t, func() {
-		_ = g.Wait()
-	})
+	waitPanic[errgroup.PanicValue](t, &g)
 }
 
 func Test_Group_PanicValue(t *testing.T) {
@@ -164,24 +198,15 @@ func Test_Group_PanicValue(t *testing.T) {
 		panic("oops")
 	})
 
-	defer func() {
-		p := recover()
-		require.NotNil(t, p)
+	pv := waitPanic[errgroup.PanicValue](t, &g)
 
-		pv, ok := p.(errgroup.PanicValue)
-		require.Truef(t, ok, "expected errgroup.PanicValue, got %T", p)
+	if pv.Recovered != "oops" {
+		t.Errorf("Recovered = %v, want oops", pv.Recovered)
+	}
 
-		assert.Equal(t, "oops", pv.Recovered)
-		assert.Condition(t, func() (success bool) {
-			return len(pv.Stack) > 0
-		})
-
-		t.Log(pv.String())
-		t.Log(pv.Recovered)
-		t.Log(string(pv.Stack))
-	}()
-
-	_ = g.Wait()
+	if len(pv.Stack) == 0 {
+		t.Error("Stack is empty")
+	}
 }
 
 func Test_Group_PanicError(t *testing.T) {
@@ -199,30 +224,19 @@ func Test_Group_PanicError(t *testing.T) {
 		panic(panicValue)
 	})
 
-	defer func() {
-		p := recover()
-		require.NotNil(t, p)
+	pe := waitPanic[errgroup.PanicError](t, &g)
 
-		pe, ok := p.(errgroup.PanicError)
-		require.Truef(t, ok, "expected errgroup.PanicError, got %T", p)
+	if pe.Recovered != panicValue { //nolint:errorlint // must be the same value, not a wrapper
+		t.Errorf("Recovered = %v, want %v", pe.Recovered, panicValue)
+	}
 
-		assert.Equal(t, panicValue, pe.Recovered)
-		assert.Condition(t, func() (success bool) {
-			return len(pe.Stack) > 0
-		})
-		assert.Contains(
-			t,
-			pe.Error(),
-			"Test_Group_PanicError.func",
-			"Error must include the stack of the panicking goroutine",
-		)
+	if len(pe.Stack) == 0 {
+		t.Error("Stack is empty")
+	}
 
-		t.Log(pe.Error())
-		t.Log(pe.Recovered)
-		t.Log(string(pe.Stack))
-	}()
-
-	_ = g.Wait()
+	if !strings.Contains(pe.Error(), "Test_Group_PanicError.func") {
+		t.Errorf("Error must include the stack of the panicking goroutine, got %q", pe.Error())
+	}
 }
 
 func Test_Group_TryGo(t *testing.T) {
@@ -243,22 +257,28 @@ func Test_Group_TryGo(t *testing.T) {
 		return nil
 	})
 
-	require.True(t, accepted, "first TryGo should be accepted")
+	if !accepted {
+		t.Fatal("first TryGo should be accepted")
+	}
 
 	// Wait until the first goroutine is running so the limit is truly reached.
 	<-started
 
 	// Second TryGo should be rejected because the limit is reached.
-	rejected := g.TryGo(func() error {
+	accepted = g.TryGo(func() error {
 		return nil
 	})
 
-	assert.False(t, rejected, "TryGo should be rejected when limit is reached")
+	if accepted {
+		t.Error("TryGo should be rejected when limit is reached")
+	}
 
 	// Release the first goroutine.
 	close(release)
 
-	require.NoError(t, g.Wait())
+	if err := g.Wait(); err != nil {
+		t.Fatalf("Wait() = %v, want nil", err)
+	}
 }
 
 func Test_Group_PanicError_Unwrap(t *testing.T) {
@@ -272,22 +292,17 @@ func Test_Group_PanicError_Unwrap(t *testing.T) {
 		panic(sentinel)
 	})
 
-	defer func() {
-		p := recover()
-		require.NotNil(t, p)
+	err := waitPanic[error](t, &g)
 
-		err, ok := p.(error)
-		require.True(t, ok)
+	// PanicError.Unwrap exposes the original error to errors.Is/As.
+	if !errors.Is(err, sentinel) {
+		t.Errorf("errors.Is(%v, %v) = false, want true", err, sentinel)
+	}
 
-		// PanicError.Unwrap exposes the original error to errors.Is/As.
-		require.ErrorIs(t, err, sentinel)
-
-		var pe errgroup.PanicError
-		require.ErrorAs(t, err, &pe)
-		assert.Equal(t, sentinel, pe.Recovered)
-	}()
-
-	_ = g.Wait()
+	var pe errgroup.PanicError
+	if !errors.As(err, &pe) {
+		t.Fatalf("errors.As(%T, *errgroup.PanicError) = false, want true", err)
+	}
 }
 
 func Test_Group_Panic_AlreadyPanicError(t *testing.T) {
@@ -304,18 +319,13 @@ func Test_Group_Panic_AlreadyPanicError(t *testing.T) {
 		panic(orig)
 	})
 
-	defer func() {
-		p := recover()
-		require.NotNil(t, p)
+	pe := waitPanic[errgroup.PanicError](t, &g)
 
-		// An already-wrapped PanicError is propagated unchanged, not
-		// re-wrapped (the original Stack is preserved).
-		pe, ok := p.(errgroup.PanicError)
-		require.True(t, ok)
-		assert.Equal(t, orig, pe)
-	}()
-
-	_ = g.Wait()
+	// An already-wrapped PanicError is propagated unchanged, not re-wrapped
+	// (the original Stack is preserved).
+	if !errors.Is(pe.Recovered, orig.Recovered) || !bytes.Equal(pe.Stack, orig.Stack) {
+		t.Errorf("got %q, want %q", pe, orig)
+	}
 }
 
 func Test_Group_Panic_AlreadyPanicValue(t *testing.T) {
@@ -332,18 +342,13 @@ func Test_Group_Panic_AlreadyPanicValue(t *testing.T) {
 		panic(orig)
 	})
 
-	defer func() {
-		p := recover()
-		require.NotNil(t, p)
+	pv := waitPanic[errgroup.PanicValue](t, &g)
 
-		// An already-wrapped PanicValue is propagated unchanged, not
-		// re-wrapped (the original Stack is preserved).
-		pv, ok := p.(errgroup.PanicValue)
-		require.True(t, ok)
-		assert.Equal(t, orig, pv)
-	}()
-
-	_ = g.Wait()
+	// An already-wrapped PanicValue is propagated unchanged, not re-wrapped
+	// (the original Stack is preserved).
+	if pv.Recovered != "oops" || !bytes.Equal(pv.Stack, orig.Stack) {
+		t.Errorf("got %q, want %q", pv, orig)
+	}
 }
 
 func Test_PanicValue_String_WithoutStack(t *testing.T) {
@@ -351,7 +356,9 @@ func Test_PanicValue_String_WithoutStack(t *testing.T) {
 
 	pv := errgroup.PanicValue{Recovered: "oops"}
 
-	assert.Equal(t, "recovered from errgroup.Group: oops", pv.String())
+	if got, want := pv.String(), "recovered from errgroup.Group: oops"; got != want {
+		t.Errorf("String() = %q, want %q", got, want)
+	}
 }
 
 func Test_PanicValue_String_WithStack(t *testing.T) {
@@ -359,7 +366,9 @@ func Test_PanicValue_String_WithStack(t *testing.T) {
 
 	pv := errgroup.PanicValue{Recovered: "oops", Stack: []byte("the stack")}
 
-	assert.Equal(t, "recovered from errgroup.Group: oops\nthe stack", pv.String())
+	if got, want := pv.String(), "recovered from errgroup.Group: oops\nthe stack"; got != want {
+		t.Errorf("String() = %q, want %q", got, want)
+	}
 }
 
 func Test_Group_MultiplePanics(t *testing.T) {
@@ -385,16 +394,11 @@ func Test_Group_MultiplePanics(t *testing.T) {
 
 	close(start)
 
-	defer func() {
-		p := recover()
-		require.NotNil(t, p)
+	pv := waitPanic[errgroup.PanicValue](t, &g)
 
-		pv, ok := p.(errgroup.PanicValue)
-		require.True(t, ok)
-		assert.Contains(t, pv.Recovered, "panic ")
-	}()
-
-	_ = g.Wait()
+	if s, ok := pv.Recovered.(string); !ok || !strings.Contains(s, "panic ") {
+		t.Errorf("Recovered = %v, want one of the panic values", pv.Recovered)
+	}
 }
 
 func Test_Group_TryGo_Panic(t *testing.T) {
@@ -406,22 +410,19 @@ func Test_Group_TryGo_Panic(t *testing.T) {
 		panic("oops from TryGo")
 	})
 
-	require.True(t, accepted)
+	if !accepted {
+		t.Fatal("TryGo should be accepted")
+	}
 
-	defer func() {
-		p := recover()
-		require.NotNil(t, p)
+	pv := waitPanic[errgroup.PanicValue](t, &g)
 
-		pv, ok := p.(errgroup.PanicValue)
-		require.Truef(t, ok, "expected errgroup.PanicValue, got %T", p)
+	if pv.Recovered != "oops from TryGo" {
+		t.Errorf("Recovered = %v, want oops from TryGo", pv.Recovered)
+	}
 
-		assert.Equal(t, "oops from TryGo", pv.Recovered)
-		assert.Condition(t, func() (success bool) {
-			return len(pv.Stack) > 0
-		})
-	}()
-
-	_ = g.Wait()
+	if len(pv.Stack) == 0 {
+		t.Error("Stack is empty")
+	}
 }
 
 func Test_Group_Panic_WaitsForAll(t *testing.T) {
@@ -448,10 +449,11 @@ func Test_Group_Panic_WaitsForAll(t *testing.T) {
 		panic("oops")
 	})
 
-	assert.Panics(t, func() {
-		_ = g.Wait()
-	})
-	assert.True(t, finished.Load(), "Wait must not return while goroutines are running")
+	waitPanic[errgroup.PanicValue](t, &g)
+
+	if !finished.Load() {
+		t.Error("Wait must not return while goroutines are running")
+	}
 }
 
 func Test_PanicError_Error_WithoutStack(t *testing.T) {
@@ -459,7 +461,9 @@ func Test_PanicError_Error_WithoutStack(t *testing.T) {
 
 	pe := errgroup.PanicError{Recovered: errors.New("oops")}
 
-	assert.Equal(t, "recovered from errgroup.Group: oops", pe.Error())
+	if got, want := pe.Error(), "recovered from errgroup.Group: oops"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
 }
 
 func Test_PanicError_Error_WithStack(t *testing.T) {
@@ -467,5 +471,7 @@ func Test_PanicError_Error_WithStack(t *testing.T) {
 
 	pe := errgroup.PanicError{Recovered: errors.New("oops"), Stack: []byte("the stack")}
 
-	assert.Equal(t, "recovered from errgroup.Group: oops\nthe stack", pe.Error())
+	if got, want := pe.Error(), "recovered from errgroup.Group: oops\nthe stack"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
 }
